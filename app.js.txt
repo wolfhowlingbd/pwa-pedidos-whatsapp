@@ -1,0 +1,325 @@
+const API_URL = 'https://script.google.com/macros/s/AKfycbwnF2JbAciryFABLr0H_6ZUsf4gJ-fMU5nbEYUoQNLcDKqtNe7cT49pTLffkBUYN6IM1Q/exec';
+
+const state = {
+  categorias: [],
+  productos: [],
+  tarifasMayoristas: {}, // Solo se llena si el backend valida sesión MAYORISTA
+  filtroCategoria: '',
+  busqueda: '',
+  carrito: JSON.parse(localStorage.getItem('pwa_cart_v1') || '[]'),
+  session: JSON.parse(sessionStorage.getItem('pwa_session_v1') || 'null')
+};
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[m]));
+
+const safeUrl = (u) => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
+
+function setBanner(msg, type = 'info') {
+  const el = document.getElementById('statusBanner');
+  el.textContent = msg;
+  el.className = 'no-print mb-4 p-3 rounded-xl text-sm ' + (
+    type === 'error'
+      ? 'bg-rose-100 text-rose-800 border border-rose-200'
+      : 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+  );
+  el.classList.remove('hidden');
+}
+
+function saveCart() {
+  localStorage.setItem('pwa_cart_v1', JSON.stringify(state.carrito));
+  renderCart();
+}
+
+function getUnitPrice(prod, qty) {
+  const pub = Number(prod.precio_publico) || 0;
+  const mayInfo = state.tarifasMayoristas[prod.sku];
+  if (state.session?.cliente?.segmento === 'MAYORISTA' && mayInfo && qty >= (mayInfo.min_mayorista || 0)) {
+    return { price: Number(mayInfo.precio_mayorista) || pub, isWholesale: true };
+  }
+  return { price: pub, isWholesale: false };
+}
+
+async function apiPost(payload) {
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload)
+  });
+  return res.json();
+}
+
+async function loadCatalog() {
+  try {
+    const res = await fetch(`${API_URL}?action=catalog`);
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error || 'Error al cargar catálogo');
+
+    state.categorias = json.data.categorias || [];
+    state.productos = json.data.productos || [];
+
+    renderCategories();
+    if (state.session?.token && state.session?.cliente?.segmento === 'MAYORISTA') {
+      const w = await apiPost({ action: 'getWholesalePrices', token: state.session.token });
+      if (w.ok) state.tarifasMayoristas = w.tarifas || {};
+    }
+    applySessionToUI();
+    renderCatalog();
+    renderCart();
+  } catch (err) {
+    setBanner('No se pudo cargar el catálogo. Verifica API_URL o conexión.', 'error');
+  }
+}
+
+function renderCategories() {
+  const sel = document.getElementById('categorySelect');
+  const chips = document.getElementById('categoryChips');
+  sel.innerHTML = '<option value="">Todas las categorías</option>' +
+    state.categorias.map(c => `<option value="${esc(c.nombre_categoria)}">${esc(c.nombre_categoria)}</option>`).join('');
+
+  chips.innerHTML = [
+    `<button data-cat="" class="cat-chip px-3 py-1 rounded-full text-xs font-medium bg-emerald-700 text-white">Todos</button>`,
+    ...state.categorias.map(c =>
+      `<button data-cat="${esc(c.nombre_categoria)}" class="cat-chip px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-900 hover:bg-emerald-200">${esc(c.nombre_categoria)}</button>`
+    )
+  ].join('');
+
+  chips.querySelectorAll('.cat-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.filtroCategoria = btn.dataset.cat;
+      sel.value = state.filtroCategoria;
+      renderCatalog();
+    });
+  });
+}
+
+function renderCatalog() {
+  const grid = document.getElementById('catalogGrid');
+  const q = state.busqueda.toLowerCase();
+
+  const list = state.productos.filter(p => {
+    const matchCat = !state.filtroCategoria || p.categoria === state.filtroCategoria;
+    const matchQ = !q || `${p.sku} ${p.nombre} ${p.presentacion} ${p.categoria}`.toLowerCase().includes(q);
+    return matchCat && matchQ;
+  });
+
+  grid.innerHTML = list.map(p => {
+    const foto = safeUrl(p.fotos?.[0]) || 'https://via.placeholder.com/400x260?text=Sin+Imagen';
+    const may = state.tarifasMayoristas[p.sku];
+    return `
+      <article class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col shadow-sm">
+        <img src="${esc(foto)}" alt="${esc(p.nombre)}" loading="lazy" class="w-full h-44 object-cover bg-slate-100" />
+        <div class="p-4 flex-1 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-center justify-between text-xs text-slate-500">
+              <span>${esc(p.sku)} · ${esc(p.categoria)}</span>
+              <span>Stock: ${Number(p.stock_disp) || 0}</span>
+            </div>
+            <h3 class="font-bold text-sm mt-1">${esc(p.nombre)}</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">${esc(p.presentacion || p.unidad_venta)}</p>
+          </div>
+          <div class="flex items-end justify-between">
+            <div>
+              <div class="text-base font-extrabold text-emerald-700 dark:text-emerald-400">S/ ${Number(p.precio_publico).toFixed(2)}</div>
+              ${may ? `<div class="text-[11px] text-emerald-600">Mayorista: S/ ${Number(may.precio_mayorista).toFixed(2)} (mín. ${may.min_mayorista})</div>` : ''}
+            </div>
+            <button onclick="addToCart('${esc(p.sku)}')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
+              + Agregar
+            </button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+window.addToCart = function(sku) {
+  const existing = state.carrito.find(i => i.sku === sku);
+  if (existing) existing.cant += 1;
+  else state.carrito.push({ sku, cant: 1 });
+  saveCart();
+};
+
+window.updateQty = function(sku, delta) {
+  const idx = state.carrito.findIndex(i => i.sku === sku);
+  if (idx === -1) return;
+  state.carrito[idx].cant += delta;
+  if (state.carrito[idx].cant <= 0) state.carrito.splice(idx, 1);
+  saveCart();
+};
+
+function renderCart() {
+  const cont = document.getElementById('cartItems');
+  const countEl = document.getElementById('cartCount');
+  const subEl = document.getElementById('cartSubtotal');
+
+  let totalQty = 0;
+  let subtotal = 0;
+
+  cont.innerHTML = state.carrito.map(item => {
+    const prod = state.productos.find(p => p.sku === item.sku);
+    if (!prod) return '';
+    const { price, isWholesale } = getUnitPrice(prod, item.cant);
+    const line = price * item.cant;
+    totalQty += item.cant;
+    subtotal += line;
+
+    return `
+      <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div>
+          <div class="text-sm font-semibold">${esc(prod.nombre)}</div>
+          <div class="text-xs text-slate-500">S/ ${price.toFixed(2)} ${isWholesale ? '(MAY)' : '(PUB)'} · Total: S/ ${line.toFixed(2)}</div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button onclick="updateQty('${esc(item.sku)}', -1)" class="w-7 h-7 rounded bg-slate-200 dark:bg-slate-800 font-bold">-</button>
+          <span class="text-sm w-6 text-center">${item.cant}</span>
+          <button onclick="updateQty('${esc(item.sku)}', 1)" class="w-7 h-7 rounded bg-emerald-700 text-white font-bold">+</button>
+        </div>
+      </div>
+    `;
+  }).join('') || '<p class="text-sm text-slate-500">Tu carrito está vacío.</p>';
+
+  countEl.textContent = totalQty;
+  subEl.textContent = `S/ ${subtotal.toFixed(2)}`;
+}
+
+function applySessionToUI() {
+  const badge = document.getElementById('segmentBadge');
+  const c = state.session?.cliente;
+  if (c) {
+    badge.textContent = `Cliente: ${c.razon_social_nombre} (${c.segmento})`;
+    document.getElementById('ordNombre').value = c.razon_social_nombre || '';
+    document.getElementById('ordDoc').value = c.ruc_dni || '';
+    document.getElementById('ordWa').value = c.whatsapp || '';
+    document.getElementById('ordDir').value = c.direccion_defecto || '';
+  } else {
+    badge.textContent = 'Tarifa: Venta Abierta (Público)';
+  }
+}
+
+// Eventos UI
+document.getElementById('searchInput').addEventListener('input', (e) => {
+  state.busqueda = e.target.value.trim();
+  renderCatalog();
+});
+document.getElementById('categorySelect').addEventListener('change', (e) => {
+  state.filtroCategoria = e.target.value;
+  renderCatalog();
+});
+
+document.getElementById('btnThemeToggle').addEventListener('click', (e) => {
+  const isDark = document.documentElement.classList.toggle('dark');
+  e.target.textContent = `Modo oscuro: ${isDark ? 'ON' : 'OFF'}`;
+  e.target.setAttribute('aria-pressed', String(isDark));
+});
+
+document.getElementById('btnOpenCart').addEventListener('click', () => document.getElementById('cartDrawer').classList.remove('hidden'));
+document.getElementById('btnCloseCart').addEventListener('click', () => document.getElementById('cartDrawer').classList.add('hidden'));
+document.getElementById('btnClientModal').addEventListener('click', () => document.getElementById('clientModal').classList.remove('hidden'));
+document.getElementById('btnCloseClient').addEventListener('click', () => document.getElementById('clientModal').classList.add('hidden'));
+
+document.getElementById('tabLogin').addEventListener('click', () => {
+  document.getElementById('loginForm').classList.remove('hidden');
+  document.getElementById('registerForm').classList.add('hidden');
+});
+document.getElementById('tabRegister').addEventListener('click', () => {
+  document.getElementById('registerForm').classList.remove('hidden');
+  document.getElementById('loginForm').classList.add('hidden');
+});
+
+document.getElementById('btnLogout').addEventListener('click', () => {
+  sessionStorage.removeItem('pwa_session_v1');
+  state.session = null;
+  state.tarifasMayoristas = {};
+  applySessionToUI();
+  renderCatalog();
+  renderCart();
+  document.getElementById('clientModal').classList.add('hidden');
+});
+
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await apiPost({
+    action: 'loginClient',
+    ruc_dni: document.getElementById('loginDoc').value,
+    pin: document.getElementById('loginPin').value
+  });
+  if (!res.ok) return setBanner(res.error || 'Error de acceso', 'error');
+
+  state.session = { token: res.token, cliente: res.cliente };
+  sessionStorage.setItem('pwa_session_v1', JSON.stringify(state.session));
+  if (res.cliente.segmento === 'MAYORISTA') {
+    const w = await apiPost({ action: 'getWholesalePrices', token: res.token });
+    if (w.ok) state.tarifasMayoristas = w.tarifas || {};
+  }
+  applySessionToUI();
+  renderCatalog();
+  renderCart();
+  document.getElementById('clientModal').classList.add('hidden');
+  setBanner(`Sesión iniciada (${res.cliente.segmento}).`);
+});
+
+document.getElementById('registerForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const res = await apiPost({
+    action: 'registerClient',
+    ruc_dni: document.getElementById('regDoc').value,
+    razon_social_nombre: document.getElementById('regNombre').value,
+    whatsapp: document.getElementById('regWa').value,
+    direccion_defecto: document.getElementById('regDir').value,
+    referencia: document.getElementById('regRef').value,
+    pin: document.getElementById('regPin').value
+  });
+  if (!res.ok) return setBanner(res.error || 'No se pudo registrar', 'error');
+
+  state.session = { token: res.token, cliente: res.cliente };
+  sessionStorage.setItem('pwa_session_v1', JSON.stringify(state.session));
+  applySessionToUI();
+  document.getElementById('clientModal').classList.add('hidden');
+  setBanner(res.mensaje || 'Cliente registrado.');
+});
+
+document.getElementById('orderForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.carrito.length) return setBanner('Agrega al menos un producto.', 'error');
+
+  const btn = document.getElementById('btnSubmitOrder');
+  btn.disabled = true;
+  try {
+    const res = await apiPost({
+      action: 'createOrder',
+      token: state.session?.token || '',
+      items: state.carrito,
+      nombre_cliente: document.getElementById('ordNombre').value,
+      ruc_dni: document.getElementById('ordDoc').value,
+      whatsapp_cliente: document.getElementById('ordWa').value,
+      direccion_entrega: document.getElementById('ordDir').value,
+      notas: document.getElementById('ordNotas').value
+    });
+    if (!res.ok) return setBanner(res.error || 'No se pudo generar la orden', 'error');
+
+    // Vista PDF / Impresión
+    const sec = document.getElementById('printOrderSection');
+    document.getElementById('printFolio').textContent = `Folio: ${res.folio} · Tarifa: ${res.segmento_aplicado}`;
+    document.getElementById('printBody').innerHTML = `
+      ${res.detalle.map(d => `<div class="flex justify-between"><span>${esc(d.cant)}x ${esc(d.nombre)} (${esc(d.tarifa)})</span><span>S/ ${Number(d.total).toFixed(2)}</span></div>`).join('')}
+      <div class="border-t pt-2 font-bold flex justify-between"><span>Subtotal</span><span>S/ ${Number(res.subtotal).toFixed(2)}</span></div>
+    `;
+    sec.classList.remove('hidden');
+
+    state.carrito = [];
+    saveCart();
+    document.getElementById('cartDrawer').classList.add('hidden');
+    window.open(res.whatsapp_url, '_blank', 'noopener,noreferrer');
+    setBanner(`Orden ${res.folio} registrada. WhatsApp listo para enviar.`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+loadCatalog();
