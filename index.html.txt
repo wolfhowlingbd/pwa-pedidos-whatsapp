@@ -1,13 +1,152 @@
-const CACHE_NAME = 'pwa-catalogo-v1';
-const ASSETS = ['./', './index.html', './app.js', './manifest.json'];
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#059669" />
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <title>Catálogo &amp; Pedidos WhatsApp</title>
+  <link rel="manifest" href="manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            emeraldbrand: {
+              600: '#059669',
+              700: '#047857',
+              800: '#065f46'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff !important; color: #000 !important; }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 transition-colors duration-200 min-h-screen">
+  <header class="no-print sticky top-0 z-30 bg-emerald-700 text-white shadow">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-emerald-900/60 flex items-center justify-center font-bold text-lg">W</div>
+        <div>
+          <h1 class="font-bold text-base leading-tight">Tienda &amp; Pedidos Directos</h1>
+          <p id="segmentBadge" class="text-xs text-emerald-100">Tarifa: Venta Abierta (Público)</p>
+        </div>
+      </div>
 
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));
-});
+      <div class="flex items-center gap-2">
+        <button id="btnClientModal" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-xs font-medium">
+          Clientes Recurrentes
+        </button>
+        <button id="btnThemeToggle" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium" aria-pressed="false">
+          Modo oscuro: OFF
+        </button>
+        <button id="btnOpenCart" type="button" class="px-3 py-1.5 rounded-lg bg-white text-emerald-800 hover:bg-emerald-50 text-xs font-bold">
+          Carrito (<span id="cartCount">0</span>)
+        </button>
+      </div>
+    </div>
+  </header>
 
-self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET') return;
-  e.respondWith(
-    caches.match(e.request).then((cached) => cached || fetch(e.request))
-  );
-});
+  <main class="max-w-7xl mx-auto px-4 py-6">
+    <section class="no-print mb-6 space-y-3">
+      <div class="flex flex-col sm:flex-row gap-3">
+        <input id="searchInput" type="search" autocomplete="off"
+          placeholder="Buscar por SKU, nombre o presentación..."
+          class="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+        <select id="categorySelect"
+          class="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600">
+          <option value="">Todas las categorías</option>
+        </select>
+      </div>
+      <div id="categoryChips" class="flex flex-wrap gap-2"></div>
+    </section>
+
+    <div id="statusBanner" class="no-print hidden mb-4 p-3 rounded-xl text-sm"></div>
+
+    <section id="catalogGrid" class="no-print grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></section>
+
+    <section id="printOrderSection" class="hidden mt-8 p-6 rounded-2xl border border-slate-200 bg-white text-slate-900">
+      <div class="flex items-center justify-between border-b pb-3 mb-4">
+        <div>
+          <h2 class="text-lg font-bold text-emerald-800">Orden de Pedido</h2>
+          <p id="printFolio" class="text-sm text-slate-600"></p>
+        </div>
+        <button type="button" onclick="window.print()" class="no-print px-4 py-2 rounded-lg bg-emerald-700 text-white text-sm font-medium">
+          Imprimir / Guardar PDF
+        </button>
+      </div>
+      <div id="printBody" class="text-sm space-y-2"></div>
+    </section>
+  </main>
+
+  <aside id="cartDrawer" class="no-print fixed inset-0 z-40 hidden bg-black/50 flex justify-end">
+    <div class="w-full max-w-md bg-white dark:bg-slate-900 h-full flex flex-col shadow-2xl">
+      <div class="p-4 bg-emerald-700 text-white flex items-center justify-between">
+        <h2 class="font-bold">Orden de Pedido</h2>
+        <button id="btnCloseCart" type="button" class="text-sm px-2 py-1 rounded bg-emerald-800">Cerrar</button>
+      </div>
+
+      <div id="cartItems" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+
+      <form id="orderForm" class="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div class="flex justify-between font-bold text-base">
+          <span>Subtotal estimado</span>
+          <span id="cartSubtotal" class="text-emerald-700 dark:text-emerald-400">S/ 0.00</span>
+        </div>
+        <input id="ordNombre" required placeholder="Nombre o Razón Social" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <div class="grid grid-cols-2 gap-2">
+          <input id="ordDoc" placeholder="RUC / DNI" class="px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+          <input id="ordWa" required placeholder="WhatsApp (ej. 51999999999)" class="px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        </div>
+        <input id="ordDir" required placeholder="Dirección de entrega" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="ordNotas" placeholder="Referencia o notas (opcional)" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <button type="submit" id="btnSubmitOrder" class="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm">
+          Generar Folio y Enviar a WhatsApp
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  <div id="clientModal" class="no-print fixed inset-0 z-50 hidden bg-black/50 flex items-center justify-center p-4">
+    <div class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-bold text-base text-emerald-800 dark:text-emerald-400">Clientes Recurrentes</h2>
+        <button id="btnCloseClient" type="button" class="text-xs px-2 py-1 rounded bg-slate-200 dark:bg-slate-800">Cerrar</button>
+      </div>
+
+      <div class="flex gap-2 text-xs">
+        <button id="tabLogin" type="button" class="flex-1 py-2 rounded-lg bg-emerald-700 text-white font-semibold">Ingresar</button>
+        <button id="tabRegister" type="button" class="flex-1 py-2 rounded-lg bg-slate-200 dark:bg-slate-800 font-semibold">Registrarse</button>
+        <button id="btnLogout" type="button" class="px-3 py-2 rounded-lg bg-rose-100 text-rose-700 font-semibold">Salir</button>
+      </div>
+
+      <form id="loginForm" class="space-y-2.5">
+        <input id="loginDoc" required placeholder="RUC o DNI" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="loginPin" type="password" required placeholder="PIN de acceso" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-700 text-white font-bold text-sm">Validar y Cargar Tarifa</button>
+      </form>
+
+      <form id="registerForm" class="hidden space-y-2.5">
+        <input id="regDoc" required placeholder="RUC o DNI (mín. 8 dígitos)" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="regNombre" required placeholder="Nombre o Razón Social" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="regWa" required placeholder="WhatsApp (ej. 51999999999)" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="regDir" required placeholder="Dirección por defecto" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="regRef" placeholder="Referencia" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <input id="regPin" type="password" required placeholder="Crear PIN (mín. 4 caracteres)" class="w-full px-3 py-2 rounded-lg border dark:bg-slate-800 dark:border-slate-700 text-sm" />
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-700 text-white font-bold text-sm">Registrar Cliente</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
